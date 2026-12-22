@@ -2,7 +2,7 @@
 'use strict';
 const hubGraphics=NarbeGraphics.openGame('pickleball');
 const $=id=>document.getElementById(id),M=RallyModel,sm=NarbeScanManager,vm=NarbeVoiceManager;
-const STORE='narbe-rally-club-v1',defaults={playStyle:'manual',moveSpeed:3.4,noHold:false,pace:1,assist:true,reduceMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,sound:true};
+const STORE='narbe-rally-club-v1',defaults={playStyle:'manual',moveSpeed:3.4,noHold:false,rallyBreaks:false,pace:1,assist:true,reduceMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,sound:true};
 let settings={...defaults},stats={wins:0,best:0,stars:0,nextOpponent:0},saved=null;
 try{const raw=JSON.parse(localStorage.getItem(STORE)||'{}');for(const key of Object.keys(defaults))if(typeof raw.settings?.[key]===typeof defaults[key])settings[key]=raw.settings[key];for(const key of Object.keys(stats))if(Number.isFinite(raw.stats?.[key])&&raw.stats[key]>=0)stats[key]=raw.stats[key];saved=raw.saved;}catch{}
 settings.playStyle=['manual','one','assisted'].includes(settings.playStyle)?settings.playStyle:'manual';settings.moveSpeed=({1.2:1.6,1.8:2.4,2.6:3.4})[settings.moveSpeed]||settings.moveSpeed;settings.moveSpeed=[1.6,2.4,3.4].includes(settings.moveSpeed)?settings.moveSpeed:defaults.moveSpeed;settings.pace=[0,.4,.65,1].includes(settings.pace)?settings.pace:defaults.pace;stats.nextOpponent=Number.isInteger(stats.nextOpponent)&&stats.nextOpponent<M.OPPONENTS.length?stats.nextOpponent:0;
@@ -13,7 +13,7 @@ function speak(text){return vm.speak(text);}
 // otherwise in the hub voice, even with Text to Speech off. The pause menu stays open.
 function callForHelp(){const say=()=>vm.speak('I need help',{force:true});return window.NarbeCommunicationSpeech?NarbeCommunicationSpeech.help(say):say();}
 function save(){try{localStorage.setItem(STORE,JSON.stringify({settings,stats,saved}));}catch{}}
-function checkpoint(){if(['play','aim','manual','flight','serve','serveAim','pause'].includes(view)&&state.phase!=='over'){saved=JSON.parse(JSON.stringify(state));save();}}
+function checkpoint(){if((activeGame()||view==='pause')&&state.phase!=='over'){saved=JSON.parse(JSON.stringify(state));save();}}
 // Per-sound volumes under the TTS voice (2026-12-08): select was .4, so a serve (select + bank) stays
 // <= -30 dBFS together; the rest stay .4 (already under their targets with this SafeAudio).
 const SOUND_VOL={select:.28};
@@ -23,12 +23,17 @@ function isAssisted(){return settings.playStyle==='assisted';}
 function isOneSwitch(){return settings.playStyle==='one'||settings.playStyle==='manual'&&sm.getSettings().autoScan;}
 function automaticServeAim(){return isOneSwitch()||settings.noHold||isAssisted();}
 function noFail(){return state.mode==='rally'||settings.pace===0;}
-function activeGame(){return ['play','aim','manual','flight','serve','serveAim'].includes(view);}
+function activeGame(){return ['play','aim','manual','flight','serve','serveAim','rallyChoice'].includes(view);}
 function canSetUp(){return state.phase==='serve'&&state.server===0||['ready','aim'].includes(state.phase)||state.flight&&state.flight.direction!=='out';}
 function ballVisible(){return !!scene?.isBallVisible(state.ball);}
 function updateControls(){
 $('controlHint').innerHTML=sm.getSettings().autoScan?'<kbd>ENTER</kbd> Choose · Auto Scan on':'<kbd>SPACE</kbd> Move <kbd>ENTER</kbd> Choose';
-const serving=state.phase==='serve';$('serveKit').hidden=!serving;
+const serving=state.phase==='serve';$('serveKit').hidden=!serving && view!=='rallyChoice';
+if(view==='rallyChoice'){
+  $('serveButton').textContent=returnLabel();
+  $('courtHint').textContent=sm.getSettings().autoScan?'Ball waiting · ENTER selects':'Ball waiting · SPACE scans · ENTER selects';
+  return;
+}
 $('serveButton').innerHTML='<span>↗</span>'+(view==='serveAim'?'Serve now':state.server===0?'Your serve':'Receive serve');
 $('courtHint').textContent=view==='serveAim'?(automaticServeAim()?'Aim sweeps · Press ENTER to stop it, release to serve':'Hold SPACE to aim · Each hold reverses · ENTER serves'):serving?(sm.getSettings().autoScan?'Serve / Pause · ENTER selects':'SPACE chooses Serve / Pause · ENTER selects'):isAssisted()?'Automatic movement & returns · Hold ENTER 6 seconds to pause':settings.noHold?(isOneSwitch()?'Tap ENTER to reach the ball · Stops in position':'Tap SPACE or ENTER to reach the ball · Stops in position'):isOneSwitch()?'Hold ENTER toward the return · Release stops':'Hold SPACE ← · Hold ENTER → · Automatic paddle';
 $('courtSurface').setAttribute('aria-label',isAssisted()?'Court. Automatic movement and returns. Tap to pause.':'Court. Drag to move toward the ball. Your paddle returns it automatically.');
@@ -61,19 +66,50 @@ function newGame(mode){if(saved){confirm('Start a new rally?','This will replace
 function start(mode,opponent=stats.nextOpponent){state=M.create({mode,opponent,controlMode:settings.playStyle});lastEvent=-1;lastPhase=-1;checkpointTime=0;pausedView=null;M.prepareServe(state);gameVisible();showServe();}
 function showServe(){lastPhase=state.phaseId;clearKeys();view='serve';updateControls();hud();scan([{id:'serve',title:state.server===0?'Your serve':'Receive serve',label:state.server===0?'Your serve':'Receive serve',element:$('serveButton'),action:chooseServe},{id:'pause',title:'Pause',label:'Pause / options',element:$('servePause'),action:pause}],'serve-choice',$('playStatus'));choice.announce(state.message);checkpoint();}
 function openServeAim(){clearKeys();stopScan();view='serveAim';state.serveAiming=true;const bounds=M.serveTargetBounds(state);state.serveAimX=M.clamp(Number.isFinite(state.serveAimX)?state.serveAimX:(bounds[0]+bounds[1])/2,...bounds);state.serveAimDir=state.serveAimDir===-1?-1:1;state.serveAimFrozen=false;updateControls();speak(automaticServeAim()?'Aim is moving. Press Enter to stop it, then release to serve.':'Hold Space to move your aim. Each new hold goes the other way. Press Enter to serve.');checkpoint();}
-function chooseServe(){if(state.phase!=='serve')return;if(state.server===0&&view!=='serveAim')openServeAim();else commenceServe();}
+function chooseServe(){if(view==='rallyChoice'){continueReturn();return;}if(state.phase!=='serve')return;if(state.server===0&&view!=='serveAim')openServeAim();else commenceServe();}
+
+// Offer a no-hold break once per incoming ball. Freeze the existing flight
+// rather than issuing a new serve, which would change the score and rally.
+let offeredFlight=null;
+function returnLabel(){return settings.noHold&&!isAssisted()?'Move to ball':'Continue';}
+function offerBreak(){
+  const f=state.flight;
+  if(!settings.rallyBreaks || !f || state.phase!=='flight' || f.direction==='out' || f===offeredFlight)return;
+  offeredFlight=f;
+  clearKeys();
+  view='rallyChoice';
+  updateControls();
+  const label=returnLabel();
+  scan([{id:'continue-return',label,element:$('serveButton'),action:continueReturn},
+        {id:'pause',label:'Pause',element:$('servePause'),action:pause}],'rally-choice',$('playStatus'));
+  choice.announce('Ball waiting. '+label+' or Pause.');
+  checkpoint();
+}
+function continueReturn(){
+  if(view!=='rallyChoice')return;
+  clearKeys();
+  stopScan();
+  view=isAssisted()?'flight':'manual';
+  if(settings.noHold&&!isAssisted()){
+    tapTarget=M.ballTargetX(state);
+    moveLatched=Number.isFinite(tapTarget);
+    contactIntent=true;
+  }
+  updateControls();
+}
 function commenceServe(power=.4){if(!M.beginServe(state,Number.isFinite(power)?power:.4,state.serveAimX))return;state.serveAiming=state.serveAimFrozen=false;clearKeys();stopScan();view=isAssisted()?'flight':'manual';updateControls();speak(state.server===0?'You serve.':'Robot serves.');sound('bank');checkpoint();}
 function validSave(s){return s&&['serve','ready','aim','flight','point'].includes(s.phase)&&Array.isArray(s.score)&&s.score.length===2&&s.score.every(n=>Number.isFinite(n)&&n>=0)&&['player','cpu','ball'].every(k=>s[k]&&['x','z'].every(n=>Number.isFinite(s[k][n])))&&Number.isFinite(s.ball.y)&&[0,1,2].includes(s.opponent)&&['rally','match'].includes(s.mode)&&s.swings&&Number.isFinite(s.event)&&M.SHOTS[s.shot]&&Number.isFinite(s.aim)&&Number.isFinite(s.rally)&&((s.phase==='flight')===!!s.flight)&&(!s.flight||s.flight.from&&s.flight.to&&Number.isFinite(s.flight.duration)&&s.flight.duration>0);}
 function resumeSaved(){if(!validSave(saved)){saved=null;save();home();return;}state=JSON.parse(JSON.stringify(saved));if(state.rulesVersion!==3){state.rulesVersion=3;state.server=state.server===1?1:0;state.rallyClosed=['serve','point'].includes(state.phase);state.pendingShot=null;delete state.manualStep;}lastPhase=-1;lastEvent=state.event;restoreGame();}
 function gameVisible(){clearKeys();for(const el of document.querySelectorAll('.scan-focus'))el.classList.remove('scan-focus');window.scrollTo(0,0);$('menuItems').replaceChildren();document.body.classList.add('playing');document.body.classList.remove('submenu');$('menu').hidden=true;$('play').hidden=false;$('pauseButton').hidden=false;hud();}
 function showReady(){stopScan();const liningUp=settings.noHold&&!isAssisted()&&moveLatched&&noFail();if(!liningUp&&ballVisible()&&M.autoReturn(state)){moveLatched=false;tapTarget=null;contactIntent=false;view=isAssisted()?'flight':'manual';sound('bank');updateControls();checkpoint();}else if(noFail()){if(state.phase==='ready'){state.phase='aim';updateControls();speak('Ball waiting. Move toward it.');checkpoint();}}else{M.miss(state);moveLatched=false;tapTarget=null;view=isAssisted()?'flight':'manual';updateControls();checkpoint();}}
 
-function pause(){if(!activeGame())return;pausedView=view;checkpoint();pauseScreen();}
+function pause(){if(!activeGame())return;pausedView=view;if(view==='rallyChoice')offeredFlight=null;checkpoint();pauseScreen();}
 function pauseScreen(fresh=true){screen('pause','Take a breather.','Your rally is right where you left it.',[{id:'continue',title:'Continue rally',action:restoreGame},{id:'needhelp',title:'Help',action:callForHelp},{id:'settings',title:'Settings',action:()=>openSettings('pause')},{id:'restart',title:'Restart',action:()=>confirm('Restart this rally?','Your current score will be cleared.',()=>{saved=null;start(state.mode,state.opponent);},pauseScreen)},{id:'home',title:'Main menu',detail:'Your rally is saved',action:home},{id:'exit',title:'Back to Hub',action:exit}],{fresh});}
 function restoreGame(){lastPhase=state.phaseId;if(state.controlMode!==settings.playStyle)state.pendingShot=null;state.controlMode=settings.playStyle;state.moveDir=state.moveDir===-1?-1:1;gameVisible();if(state.phase==='serve'){if(state.serveAiming&&state.server===0)openServeAim();else showServe();return;}if(!isAssisted()){view='manual';stopScan();updateControls();}else if(state.phase==='flight'||state.phase==='point'){view='flight';stopScan();updateControls();}else{state.pendingShot=null;view='flight';stopScan();updateControls();}speak('Rally resumed.');}
 function openSettings(back='menu',refresh=false){returnView=back;const toggle=key=>()=>{settings[key]=!settings[key];save();openSettings(returnView,true);};const cycle=(key,values)=>()=>{settings[key]=values[(values.indexOf(settings[key])+1)%values.length];save();openSettings(returnView,true);};screen('settings','Your kind of rally.','Access settings and game challenge are yours to choose.',[
 {id:'play-style',title:'Controls: '+(isAssisted()?'Automatic':isOneSwitch()?'One switch':'Two switches'),detail:isAssisted()?'Your robot moves and returns for you':isOneSwitch()?'Each new Enter press heads toward the incoming ball':'Space moves left · Enter moves right',action:cycle('playStyle',sm.getSettings().autoScan?['manual','assisted']:['manual','one','assisted'])},
 {id:'no-hold',title:'Movement input: '+(settings.noHold?'Tap — no hold':'Hold to move'),detail:settings.noHold?'Tap to reach the incoming ball, then stop automatically':'Release your switch to stop moving',action:toggle('noHold')},
+{id:'rally-breaks',title:'Rally breaks: '+(settings.rallyBreaks?'On':'Off'),detail:'Wait at each incoming ball to play or pause without holding',action:toggle('rallyBreaks')},
 {id:'move-speed',title:'Movement: '+(settings.moveSpeed===1.6?'Relaxed':settings.moveSpeed===2.4?'Steady':'Brisk'),detail:'Left / right movement speed',action:cycle('moveSpeed',[1.6,2.4,3.4])},
 {id:'tts',title:'Speech: '+(vm.getSettings().ttsEnabled?'On':'Off'),action:()=>{vm.toggleTTS();openSettings(returnView,true);}},
 {id:'voice',title:'Voice',detail:vm.getVoiceDisplayName()||'Default',action:()=>{vm.cycleVoice();openSettings(returnView,true);}},
@@ -84,9 +120,9 @@ function openSettings(back='menu',refresh=false){returnView=back;const toggle=ke
 {id:'scan-speed',title:'Scan speed: '+sm.getScanInterval()/1000+' seconds',action:()=>{sm.cycleScanSpeed();}},
 {id:'sound',title:'Sound effects: '+(settings.sound?'On':'Off'),action:toggle('sound')},
 {id:'back',title:'Back',primary:true,action:()=>returnView==='pause'?pauseScreen():home()}
-],{fresh:!refresh,hint:'The paddle hits automatically. Hold mode: two switches move left/right; each new one-switch Enter press heads toward the incoming ball. Tap mode moves to the ball and stops. Serve and Pause are offered between every rally; your serve then aims inside the legal box. Holding Enter six seconds also pauses; One switch accepts a Space hold too.'});if(refresh)choice.announce(choice.context.items.find(x=>x.id===choice.getState()?.id)?.label||'Setting updated');}
+],{fresh:!refresh,hint:'The paddle hits automatically. Hold mode: two switches move left/right; each new one-switch Enter press heads toward the incoming ball. Tap mode moves to the ball and stops. Serve and Pause are offered between every rally; your serve then aims inside the legal box. Turn on Rally breaks to pause without holding. You can also hold Enter for six seconds.'});if(refresh)choice.announce(choice.context.items.find(x=>x.id===choice.getState()?.id)?.label||'Setting updated');}
 function help(){screen('about','Keep the rally alive.','Reach the ball. Your robot takes the shot.',[
-{id:'read',title:'Hear how to play',action:()=>choice.announce('Choose Your serve to aim. In Two switches, hold Space to move the serve target and release to stop; each new hold goes the other way. Press Enter to serve. In One switch and Tap modes the target sweeps by itself; press Enter to stop it where you want, and release to serve. The target always stays in the legal diagonal service box, which glows while you aim. The robot serves without any aiming. During rallies, in Two switches, hold Space to move left and Enter to move right. Release to stop. In One switch, each new Enter press chooses the direction toward the ball coming back from the opponent. Hold to move and release to stop. The arrow shows the direction of your next hold. If you are already lined up, it says Ready. The Hub Auto Scan setting also enables this Enter-only control. Your paddle automatically uses forehand or backhand when the ball bounces into reach. Better positioning produces a stronger return. There are no shot selections or charges. Enable Tap movement if holding is difficult. Tap Enter, or Space with two switches, to move to the incoming ball and stop in position. Tap again for each return. The robot handles deep and short balls and diving reaches automatically. Serve and Pause are offered before every rally. Hold Enter six seconds to pause during play, or Space in One switch. Mouse and touch can drag on the court. Full speed is quicker and harder. Reach the ball before it passes you. No-fail stops the ball until you reach it. No-fail and Just rally take a Serve or Pause break every six returns.')},
+{id:'read',title:'Hear how to play',action:()=>choice.announce('Choose Your serve to aim. In Two switches, hold Space to move the serve target and release to stop; each new hold goes the other way. Press Enter to serve. In One switch and Tap modes the target sweeps by itself; press Enter to stop it where you want, and release to serve. The target always stays in the legal diagonal service box, which glows while you aim. The robot serves without any aiming. During rallies, in Two switches, hold Space to move left and Enter to move right. Release to stop. In One switch, each new Enter press chooses the direction toward the ball coming back from the opponent. Hold to move and release to stop. The arrow shows the direction of your next hold. If you are already lined up, it says Ready. The Hub Auto Scan setting also enables this Enter-only control. Your paddle automatically uses forehand or backhand when the ball bounces into reach. Better positioning produces a stronger return. There are no shot selections or charges. Enable Tap movement if holding is difficult. Tap Enter, or Space with two switches, to move to the incoming ball and stop in position. Tap again for each return. The robot handles deep and short balls and diving reaches automatically. Serve and Pause are offered before every rally. Turn on Rally breaks in Settings to let each incoming ball wait while you choose to play or pause. You can also hold Enter six seconds to pause, or Space in One switch. Mouse and touch can drag on the court. Full speed is quicker and harder. Reach the ball before it passes you. No-fail stops the ball until you reach it. No-fail and Just rally take a Serve or Pause break every six returns.')},
 {id:'rules',title:'Singles rules',detail:'Only the server scores · 11 points, win by 2',action:()=>choice.announce('Only the server earns points. If the server loses the rally, service changes with no point awarded. Serve diagonally from the right when your score is even, left when odd. Both the serve and return must bounce. This game plays ground strokes, so there are no kitchen volleys. Games go to eleven, win by two. Slow motion gives you time to reach the ball. Just rally is score-free practice.')},
 {id:'credits',title:'Credits & original game',action:credits},{id:'back',title:'Back',action:home}
 ],{hint:'Singles: 11 points, win by 2. Only the server scores. Slow motion and generous paddle reach are accessibility aids.'});}
@@ -105,7 +141,7 @@ $('pauseButton').onclick=pause;$('brand').onclick=e=>{e.preventDefault();if(acti
 $('serveButton').onclick=chooseServe;$('servePause').onclick=pause;
 const court=$('courtSurface');
 function pointMove(e){if(view==='serveAim'){const target=scene.aimAt(e.clientX,e.clientY,M.SERVE_DEPTH);if(Number.isFinite(target))state.serveAimX=M.clamp(target,...M.serveTargetBounds(state));return;}if(view!=='manual'||state.phase==='serve')return;moveLatched=false;tapTarget=null;pointerTarget=M.clamp((e.clientX/innerWidth-.5)*5.4,-2.7,2.7);}
-court.addEventListener('pointerdown',e=>{if(e.button!==0||pointerId!==null||!activeGame())return;e.preventDefault();pointerId=e.pointerId;court.setPointerCapture(pointerId);pointerRole=view==='serveAim'?'serveAim':state.phase==='serve'?'serve':isAssisted()?'pause':'move';startPauseHold();if(pointerRole==='move'||pointerRole==='serveAim')pointMove(e);});
+court.addEventListener('pointerdown',e=>{if(e.button!==0||pointerId!==null||!activeGame()||view==='rallyChoice')return;e.preventDefault();pointerId=e.pointerId;court.setPointerCapture(pointerId);pointerRole=view==='serveAim'?'serveAim':state.phase==='serve'?'serve':isAssisted()?'pause':'move';startPauseHold();if(pointerRole==='move'||pointerRole==='serveAim')pointMove(e);});
 court.addEventListener('pointermove',e=>{if(pointerId===e.pointerId&&(pointerRole==='move'||pointerRole==='serveAim'))pointMove(e);});
 court.addEventListener('pointerup',e=>{if(e.pointerId!==pointerId)return;e.preventDefault();const role=pointerRole;pointerId=null;pointerRole=null;court.releasePointerCapture(e.pointerId);clearTimeout(enterTimer);$('holdRing').classList.remove('active');if(performance.now()-enterAt>=M.PAUSE_HOLD_MS||role==='pause'){pause();return;}if(role==='serveAim')commenceServe();else if(role==='serve')chooseServe();});
 court.addEventListener('pointercancel',()=>clearKeys());court.addEventListener('lostpointercapture',()=>{if(pointerId!==null)clearKeys();});
@@ -127,7 +163,9 @@ let autoMode=sm.getSettings().autoScan;sm.subscribe(next=>{if(next.autoScan!==au
 document.addEventListener('narbe-input-cancelled',lostInput);window.addEventListener('blur',lostInput);document.addEventListener('visibilitychange',()=>{if(document.hidden){checkpoint();lostInput();}});addEventListener('pagehide',checkpoint);document.addEventListener('rally-render-lost',()=>{lostInput();screen('graphics','The court needs a restart.','Your rally is saved. Reload to restore the graphics.',[{id:'reload',title:'Reload game',primary:true,action:()=>location.reload()},{id:'exit',title:'Back to Hub',action:exit}]);});
 if(saved&&!validSave(saved))saved=null;
 try{scene=new RallyScene($('scene'));home();}catch(error){console.error(error);screen('graphics','The court couldn’t open.','3D graphics are unavailable in this browser.',[{id:'original',title:'Play Lily’s original game',primary:true,action:()=>location.href='original/index.html'},{id:'exit',title:'Back to Hub',action:exit}]);}
-function frame(now){if(scene)hubGraphics.frame(now);const dt=Math.min(.05,(now-lastFrame)/1000);lastFrame=now;const active=activeGame();if(active){
+function frame(now){if(scene)hubGraphics.frame(now);const dt=Math.min(.05,(now-lastFrame)/1000);lastFrame=now;
+if(view==='flight'||view==='manual')offerBreak();
+const active=activeGame()&&view!=='rallyChoice';if(active){
 if(view==='serveAim'){state.serveAimCue=state.serveAimFrozen||pointerId!==null?0:automaticServeAim()||keys.Space?state.serveAimDir:-state.serveAimDir;}
 if(view==='serveAim'&&pointerId===null&&!state.serveAimFrozen&&(automaticServeAim()||keys.Space)){const bounds=M.serveTargetBounds(state),speed=(automaticServeAim()?.5:.6)*settings.moveSpeed/2.4;state.serveAimX+=state.serveAimDir*speed*dt;if(state.serveAimX>=bounds[1]){state.serveAimX=bounds[1];if(automaticServeAim())state.serveAimDir=-1;}else if(state.serveAimX<=bounds[0]){state.serveAimX=bounds[0];if(automaticServeAim())state.serveAimDir=1;}}
 if(view==='manual'&&state.phase!=='serve'){if(Number.isFinite(pointerTarget)){if(M.moveTowardBall(state,dt,settings.moveSpeed*1.6,pointerTarget))pointerTarget=null;}else if(settings.noHold&&moveLatched){if(!Number.isFinite(M.ballTargetX(state))||M.moveTowardBall(state,dt,settings.moveSpeed,tapTarget)){moveLatched=false;tapTarget=null;}}else if(!settings.noHold&&moveKey&&keys[moveKey])M.movePlayer(state,state.moveDir,dt,settings.moveSpeed);}
@@ -141,6 +179,6 @@ if(lastEvent!==state.event){lastEvent=state.event;hud();stats.best=Math.max(stat
 // Finish the return before taking a tap-accessible breather. Keep any target star already earned.
 if(noFail()&&state.rally>=6&&state.flight?.direction==='in'&&state.flight.time===0){M.prepareServe(state);state.message='Rally break. '+(state.server===0?'Your serve.':'Robot to serve.')+' Choose Serve or Pause.';showServe();}
 if(now-checkpointTime>1000){checkpointTime=now;checkpoint();}}
-if(now>feedbackUntil)$('feedback').textContent='';updateDirectionCue();scene?.render(state,active?view:(view==='pause'||view==='settings'&&returnView==='pause'?'paused':'menu'),active?dt:0,settings);requestAnimationFrame(frame);}
+if(now>feedbackUntil)$('feedback').textContent='';updateDirectionCue();scene?.render(state,active?view:(view==='rallyChoice'||view==='pause'||view==='settings'&&returnView==='pause'?'paused':'menu'),active?dt:0,settings);requestAnimationFrame(frame);}
 
 requestAnimationFrame(frame);
