@@ -21,39 +21,125 @@ function sound(name){if(settings.sound)SafeAudio.play(name,SOUND_VOL[name]||.4);
 for(const name of ['select','hover','score','win','lose','bank'])SafeAudio.preload(name);
 function isAssisted(){return settings.playStyle==='assisted';}
 function isOneSwitch(){return settings.playStyle==='one'||settings.playStyle==='manual'&&sm.getSettings().autoScan;}
-function automaticServeAim(){return isOneSwitch()||settings.noHold||isAssisted();}
+const originalLink=$('error')?.querySelector('a[href="original/index.html"]');
+if(originalLink){
+  originalLink.removeAttribute('href');
+  originalLink.setAttribute('role','button');
+  originalLink.tabIndex=0;
+  originalLink.onclick=()=>{$('error').hidden=true;askOriginal(graphicsFailure);};
+}
+let cancelOriginal=null;
+function askOriginal(back){
+  const title='Open Pickleball Rally?';
+  const warning='Opening Lily’s original Pickleball Rally stops switch scanning in this game. The original has its own scanning. '+(tapControls()?'Scan to Pause to take a break.':'Hold '+window.NarbeSwitchInput.label('select')+' for five seconds to pause.')+' You may need help to return through the Hub.';
+  const cancel=()=>{
+    if(view!=='originalWarning'||cancelOriginal!==cancel)return;
+    cancelOriginal=null;
+    back();
+    choice.align('original');
+    $('action-original').focus({preventScroll:true});
+  };
+  const open=()=>{
+    if(view!=='originalWarning'||cancelOriginal!==cancel)return;
+    checkpoint();
+    // If navigation fails, both switches still work on the calling screen.
+    cancel();
+    location.href='original/index.html';
+  };
+  cancelOriginal=cancel;
+  screen('originalWarning',title,warning,[
+    {id:'cancel',title:'Cancel',primary:true,action:cancel},
+    {id:'confirm',title:'Open Pickleball Rally',action:open}
+  ]);
+  if(!choice.getState().parked)choice.align('cancel');
+  $('action-cancel').focus({preventScroll:true});
+  const message=title+' '+warning;
+  NarbeChoiceScanAdapter.holdForSpeech(vm.speak(message,{force:true,longForm:true}),message);
+}
+window.addEventListener('keydown',e=>{
+  if(view!=='originalWarning'||!cancelOriginal)return;
+  const keys=['Escape','BrowserBack','Backspace','GoBack'];
+  if(!keys.includes(e.code)&&!keys.includes(e.key)&&!(e.altKey&&e.code==='ArrowLeft'))return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  if(!e.repeat)cancelOriginal();
+},true);
+const tapControls=()=>!!window.NarbeSwitchInput?.tapEnabled?.();
+const tapMovement=()=>tapControls()||settings.noHold;
+const keyName=role=>window.NarbeSwitchInput?.label?.(role)||(role==='scan'?'Space':'Enter');
+const stepAim=()=>!!window.NarbeShot?.incremental();
+let rallyFocus=null,rallyCue='',courtHelp='';
+const rallyActions=window.NarbeShot?.create({
+  active:()=>!!window.NarbeGameTap?.active(),
+  label:()=>view==='serveAim'?'Serve':isAssisted()?'Watch rally':'Move to ball',
+  pause, speak,
+  directions:()=>view==='serveAim'?['Aim left','Aim right']:null,
+  highlight(item,status,value){
+    rallyFocus?.classList.remove('scan-focus');
+    const button=item?.id==='pause'?(view==='serveAim'?'servePause':'pauseButton'):
+      item?.id==='action'&&view==='serveAim'?'serveButton':null;
+    rallyFocus=button?$(button):null;
+    rallyFocus?.classList.add('scan-focus');
+    rallyCue=status?.parked?'Parked · '+keyName('select')+' to resume':
+      item?[item.label,value,status?.braked?'Scan paused':'',keyName('select')+' selects'].filter(Boolean).join(' · '):'';
+    if(window.NarbeGameTap?.active())$('courtHint').textContent=rallyCue||courtHelp;
+  },
+  adjust:delta=>{
+    const [left,right]=M.serveTargetBounds(state);
+    const tick=M.clamp(Math.round((state.serveAimX-left)*20/(right-left))+delta,0,20);
+    state.serveAimX=left+(right-left)*tick/20;
+    return 'Aim '+(tick*5)+' percent across the service box';
+  }
+});
+function automaticServeAim(){return isOneSwitch()||tapMovement()||isAssisted();}
+const mappedHint=text=>text.replace(/\b(Enter|Space)\b/g,key=>keyName(key==='Enter'?'select':'scan'));
+function tapGuide(){
+  const select=keyName('select'),scan=keyName('scan');
+  return 'Choose Your serve. '+(stepAim()?'Choose Aim left or Aim right to adjust, then choose Serve. ':'Aim moves by itself. Use '+select+' to serve. ')+
+    (isAssisted()?'Your robot moves and returns for you. ':'Use '+select+' for each incoming ball. The paddle moves to it and hits automatically. ')+
+    (sm.getSettings().autoScan?(isAssisted()?'Use '+select+' during the rally to pause. ':'Choose Pause between rallies. '):'Use '+scan+' to highlight Pause and '+select+' to pause. ')+
+    'Turn on Rally breaks to wait at every incoming ball. You can also drag on the court.';
+}
 function noFail(){return state.mode==='rally'||settings.pace===0;}
 function activeGame(){return ['play','aim','manual','flight','serve','serveAim','rallyChoice'].includes(view);}
 function canSetUp(){return state.phase==='serve'&&state.server===0||['ready','aim'].includes(state.phase)||state.flight&&state.flight.direction!=='out';}
 function ballVisible(){return !!scene?.isBallVisible(state.ball);}
 function updateControls(){
-$('controlHint').innerHTML=sm.getSettings().autoScan?'<kbd>ENTER</kbd> Choose · Auto Scan on':'<kbd>SPACE</kbd> Move <kbd>ENTER</kbd> Choose';
+const select=keyName('select'),scanKey=keyName('scan');
+$('controlHint').textContent=sm.getSettings().autoScan?select+' to choose · Auto Scan on':scanKey+' to scan · '+select+' to choose';
 const serving=state.phase==='serve';$('serveKit').hidden=!serving && view!=='rallyChoice';
 if(view==='rallyChoice'){
   $('serveButton').textContent=returnLabel();
-  $('courtHint').textContent=sm.getSettings().autoScan?'Ball waiting · ENTER selects':'Ball waiting · SPACE scans · ENTER selects';
+  $('courtHint').textContent='Ball waiting · '+(sm.getSettings().autoScan?'':scanKey+' scans · ')+select+' selects';
   return;
 }
 $('serveButton').innerHTML='<span>↗</span>'+(view==='serveAim'?'Serve now':state.server===0?'Your serve':'Receive serve');
-$('courtHint').textContent=view==='serveAim'?(automaticServeAim()?'Aim sweeps · Press ENTER to stop it, release to serve':'Hold SPACE to aim · Each hold reverses · ENTER serves'):serving?(sm.getSettings().autoScan?'Serve / Pause · ENTER selects':'SPACE chooses Serve / Pause · ENTER selects'):isAssisted()?'Automatic movement & returns · Hold ENTER 6 seconds to pause':settings.noHold?(isOneSwitch()?'Tap ENTER to reach the ball · Stops in position':'Tap SPACE or ENTER to reach the ball · Stops in position'):isOneSwitch()?'Hold ENTER toward the return · Release stops':'Hold SPACE ← · Hold ENTER → · Automatic paddle';
+if(tapControls()){
+  const auto=sm.getSettings().autoScan;
+  const action=view==='serveAim'?(stepAim()?'Choose Aim left, Aim right or Serve':'Aim sweeps · '+select+' to serve'):serving?'Serve / Pause · '+select+' to choose':isAssisted()?(auto?'Automatic · '+select+' to pause':'Automatic returns'):select+' to reach the incoming ball';
+  courtHelp=action+((!serving||view==='serveAim')&&!auto?' · '+scanKey+(view==='serveAim'&&stepAim()?' scans':' highlights Pause')+' · '+select+' selects':'');
+  $('courtHint').textContent=rallyCue||courtHelp;
+}else $('courtHint').textContent=(view==='serveAim'?(automaticServeAim()?'Aim sweeps · Press ENTER to stop it, release to serve':'Hold SPACE to aim · Each hold reverses · ENTER serves'):serving?(sm.getSettings().autoScan?'Serve / Pause · ENTER selects':'SPACE chooses Serve / Pause · ENTER selects'):isAssisted()?'Automatic movement & returns · Hold ENTER 6 seconds to pause':settings.noHold?(isOneSwitch()?'Tap ENTER to reach the ball · Stops in position':'Tap SPACE or ENTER to reach the ball · Stops in position'):isOneSwitch()?'Hold ENTER toward the return · Release stops':'Hold SPACE ← · Hold ENTER → · Automatic paddle').replace(/ENTER|SPACE/g,key=>key==='ENTER'?select:scanKey);
 $('courtSurface').setAttribute('aria-label',isAssisted()?'Court. Automatic movement and returns. Tap to pause.':'Court. Drag to move toward the ball. Your paddle returns it automatically.');
 }
 function oneSwitchDirection(){const f=state.flight,incoming=f&&f.direction!=='out';if(incoming||['ready','aim'].includes(state.phase)){const x=incoming?(f.contact||f.to).x:state.ball.x,dx=x-state.player.x;return Math.abs(dx)<=.45?0:Math.sign(dx);}return state.moveDir===-1?1:-1;}
 function updateDirectionCue(){
-const cue=$('directionCue'),visible=view==='manual'&&isOneSwitch()&&!isAssisted()&&!settings.noHold&&state.phase!=='serve';
+const cue=$('directionCue'),visible=view==='manual'&&isOneSwitch()&&!isAssisted()&&!tapMovement()&&state.phase!=='serve';
 if(cue.hidden===visible)cue.hidden=!visible;if(!visible)return;
 const holding=!!(moveKey&&keys[moveKey]),direction=holding?state.moveDir:oneSwitchDirection(),cueState=(holding?'held:':'next:')+direction;
 if(cue.dataset.state===cueState)return;cue.dataset.state=cueState;cue.dataset.direction=direction;cue.classList.toggle('is-held',holding);
 $('directionArrow').textContent=direction===0?'●':direction<0?'←':'→';$('directionAction').textContent=direction===0?'IN POSITION':holding?'HOLDING':'NEXT HOLD';$('directionLabel').textContent=direction===0?'READY':direction<0?'LEFT':'RIGHT';
 }
 function cancelCharge(){chargeStart=null;state.chargePower=null;}
-function clearKeys(){clearTimeout(spaceTimer);clearInterval(spaceRepeat);clearTimeout(enterTimer);spaceTimer=spaceRepeat=enterTimer=null;keys.Space=keys.Enter=false;moveKey=null;moveLatched=false;tapTarget=null;pointerTarget=null;contactIntent=false;pauseGestureKey=null;enterAt=0;spaceHeld=braking=enterHeld=false;movePointer=0;state.aimFrozen=false;cancelCharge();if(pointerId!==null){const id=pointerId;pointerId=null;try{$('courtSurface').releasePointerCapture(id);}catch{}}pointerRole=null;if(arrowPointer){const p=arrowPointer;arrowPointer=null;try{p.element.releasePointerCapture(p.id);}catch{}}$('holdRing').classList.remove('active');choice?.cancelInput();}
+function clearKeys(){
+  rallyActions?.reset();
+  clearTimeout(spaceTimer);clearInterval(spaceRepeat);clearTimeout(enterTimer);spaceTimer=spaceRepeat=enterTimer=null;keys.Space=keys.Enter=false;moveKey=null;moveLatched=false;tapTarget=null;pointerTarget=null;contactIntent=false;pauseGestureKey=null;enterAt=0;spaceHeld=braking=enterHeld=false;movePointer=0;state.aimFrozen=false;cancelCharge();if(pointerId!==null){const id=pointerId;pointerId=null;try{$('courtSurface').releasePointerCapture(id);}catch{}}pointerRole=null;if(arrowPointer){const p=arrowPointer;arrowPointer=null;try{p.element.releasePointerCapture(p.id);}catch{}}$('holdRing').classList.remove('active');choice?.cancelInput();}
 
 function scan(items,key,host,fresh=true){choice.sync({key,items,statusHost:host},{fresh});}
 function stopScan(){choice.sync(null);for(const el of document.querySelectorAll('.scan-focus'))el.classList.remove('scan-focus');}
 function button(item,parent){const el=document.createElement('button');el.id='action-'+item.id;el.className=item.primary?'primary':'';const label=document.createElement('span');label.textContent=item.title;if(item.detail){const detail=document.createElement('small');detail.textContent=item.detail;label.append(detail);}el.append(label);if(parent===$('menuItems')){const arrow=document.createElement('span');arrow.className='arrow';arrow.textContent=item.primary?'↗':'›';arrow.setAttribute('aria-hidden','true');el.append(arrow);}el.onclick=()=>{choice.align(item.id);activate(item);};parent.append(el);return {...item,element:el,labelElement:label,label:item.label||[item.title,item.detail].filter(Boolean).join('. ')};}
 function activate(item){sound('select');item.action();}
-function screen(key,title,description,entries,{hint='',eyebrow='NARBE RALLY CLUB',fresh=true}={}){if(fresh){clearKeys();for(const el of document.querySelectorAll('.scan-focus'))el.classList.remove('scan-focus');window.scrollTo(0,0);}view=key==='home'?'menu':key;document.body.classList.toggle('submenu',key!=='home');document.body.classList.remove('playing');$('menu').hidden=false;$('play').hidden=true;$('pauseButton').hidden=true;$('title').className=key==='home'?'':'small';$('title').innerHTML=key==='home'?'Find your<br><em>rally.</em>':'';if(key!=='home')$('title').textContent=title;$('eyebrow').textContent=eyebrow;$('description').textContent=description;$('menuHint').textContent=hint;$('menuItems').replaceChildren();scan(entries.map(it=>button(it,$('menuItems'))),key,$('menuStatus'),fresh);if(fresh)choice.announce(key==='home'?'NARBE Robot Pickleball. Play a match or a relaxed rally.':title+'. '+description);updateControls();}
+function screen(key,title,description,entries,{hint='',eyebrow='NARBE RALLY CLUB',fresh=true}={}){if(fresh){clearKeys();for(const el of document.querySelectorAll('.scan-focus'))el.classList.remove('scan-focus');window.scrollTo(0,0);}view=key==='home'?'menu':key;document.body.classList.toggle('submenu',key!=='home');document.body.classList.remove('playing');$('menu').hidden=false;$('play').hidden=true;$('pauseButton').hidden=true;$('title').className=key==='home'?'':'small';$('title').innerHTML=key==='home'?'Find your<br><em>rally.</em>':'';if(key!=='home')$('title').textContent=title;$('eyebrow').textContent=eyebrow;$('description').textContent=description;$('menuHint').textContent=hint;$('menuItems').replaceChildren();scan(entries.map(it=>button(it,$('menuItems'))),key,$('menuStatus'),fresh);if(fresh&&key!=='originalWarning')choice.announce(key==='home'?'NARBE Robot Pickleball. Play a match or a relaxed rally.':title+'. '+description);updateControls();}
 function home(){screen('home','Rally Club','Step onto the court. Find your angle. Make it a rally.',[
 ...(saved?[{id:'resume',title:'Resume your rally',detail:'Pick up where you left off',primary:true,action:resumeSaved}]:[]),
 {id:'match',title:'Play a match',detail:'Robot singles · 11 points, win by 2',primary:!saved,action:()=>newGame('match')},
@@ -65,13 +151,13 @@ function confirm(title,description,action,back){screen('confirm',title,descripti
 function newGame(mode){if(saved){confirm('Start a new rally?','This will replace your saved rally.',()=>start(mode),home);return;}start(mode);}
 function start(mode,opponent=stats.nextOpponent){state=M.create({mode,opponent,controlMode:settings.playStyle});lastEvent=-1;lastPhase=-1;checkpointTime=0;pausedView=null;M.prepareServe(state);gameVisible();showServe();}
 function showServe(){lastPhase=state.phaseId;clearKeys();view='serve';updateControls();hud();scan([{id:'serve',title:state.server===0?'Your serve':'Receive serve',label:state.server===0?'Your serve':'Receive serve',element:$('serveButton'),action:chooseServe},{id:'pause',title:'Pause',label:'Pause / options',element:$('servePause'),action:pause}],'serve-choice',$('playStatus'));choice.announce(state.message);checkpoint();}
-function openServeAim(){clearKeys();stopScan();view='serveAim';state.serveAiming=true;const bounds=M.serveTargetBounds(state);state.serveAimX=M.clamp(Number.isFinite(state.serveAimX)?state.serveAimX:(bounds[0]+bounds[1])/2,...bounds);state.serveAimDir=state.serveAimDir===-1?-1:1;state.serveAimFrozen=false;updateControls();speak(automaticServeAim()?'Aim is moving. Press Enter to stop it, then release to serve.':'Hold Space to move your aim. Each new hold goes the other way. Press Enter to serve.');checkpoint();}
+function openServeAim(){clearKeys();stopScan();view='serveAim';state.serveAiming=true;const bounds=M.serveTargetBounds(state);state.serveAimX=M.clamp(Number.isFinite(state.serveAimX)?state.serveAimX:(bounds[0]+bounds[1])/2,...bounds);state.serveAimDir=state.serveAimDir===-1?-1:1;state.serveAimFrozen=false;updateControls();speak(tapControls()?$('courtHint').textContent:mappedHint(automaticServeAim()?'Aim is moving. Press Enter to stop it, then release to serve.':'Hold Space to move your aim. Each new hold goes the other way. Press Enter to serve.'));checkpoint();}
 function chooseServe(){if(view==='rallyChoice'){continueReturn();return;}if(state.phase!=='serve')return;if(state.server===0&&view!=='serveAim')openServeAim();else commenceServe();}
 
 // Offer a no-hold break once per incoming ball. Freeze the existing flight
 // rather than issuing a new serve, which would change the score and rally.
 let offeredFlight=null;
-function returnLabel(){return settings.noHold&&!isAssisted()?'Move to ball':'Continue';}
+function returnLabel(){return tapMovement()&&!isAssisted()?'Move to ball':'Continue';}
 function offerBreak(){
   const f=state.flight;
   if(!settings.rallyBreaks || !f || state.phase!=='flight' || f.direction==='out' || f===offeredFlight)return;
@@ -90,7 +176,7 @@ function continueReturn(){
   clearKeys();
   stopScan();
   view=isAssisted()?'flight':'manual';
-  if(settings.noHold&&!isAssisted()){
+  if(tapMovement()&&!isAssisted()){
     tapTarget=M.ballTargetX(state);
     moveLatched=Number.isFinite(tapTarget);
     contactIntent=true;
@@ -101,14 +187,14 @@ function commenceServe(power=.4){if(!M.beginServe(state,Number.isFinite(power)?p
 function validSave(s){return s&&['serve','ready','aim','flight','point'].includes(s.phase)&&Array.isArray(s.score)&&s.score.length===2&&s.score.every(n=>Number.isFinite(n)&&n>=0)&&['player','cpu','ball'].every(k=>s[k]&&['x','z'].every(n=>Number.isFinite(s[k][n])))&&Number.isFinite(s.ball.y)&&[0,1,2].includes(s.opponent)&&['rally','match'].includes(s.mode)&&s.swings&&Number.isFinite(s.event)&&M.SHOTS[s.shot]&&Number.isFinite(s.aim)&&Number.isFinite(s.rally)&&((s.phase==='flight')===!!s.flight)&&(!s.flight||s.flight.from&&s.flight.to&&Number.isFinite(s.flight.duration)&&s.flight.duration>0);}
 function resumeSaved(){if(!validSave(saved)){saved=null;save();home();return;}state=JSON.parse(JSON.stringify(saved));if(state.rulesVersion!==3){state.rulesVersion=3;state.server=state.server===1?1:0;state.rallyClosed=['serve','point'].includes(state.phase);state.pendingShot=null;delete state.manualStep;}lastPhase=-1;lastEvent=state.event;restoreGame();}
 function gameVisible(){clearKeys();for(const el of document.querySelectorAll('.scan-focus'))el.classList.remove('scan-focus');window.scrollTo(0,0);$('menuItems').replaceChildren();document.body.classList.add('playing');document.body.classList.remove('submenu');$('menu').hidden=true;$('play').hidden=false;$('pauseButton').hidden=false;hud();}
-function showReady(){stopScan();const liningUp=settings.noHold&&!isAssisted()&&moveLatched&&noFail();if(!liningUp&&ballVisible()&&M.autoReturn(state)){moveLatched=false;tapTarget=null;contactIntent=false;view=isAssisted()?'flight':'manual';sound('bank');updateControls();checkpoint();}else if(noFail()){if(state.phase==='ready'){state.phase='aim';updateControls();speak('Ball waiting. Move toward it.');checkpoint();}}else{M.miss(state);moveLatched=false;tapTarget=null;view=isAssisted()?'flight':'manual';updateControls();checkpoint();}}
+function showReady(){stopScan();const liningUp=tapMovement()&&!isAssisted()&&moveLatched&&noFail();if(!liningUp&&ballVisible()&&M.autoReturn(state)){moveLatched=false;tapTarget=null;contactIntent=false;view=isAssisted()?'flight':'manual';sound('bank');updateControls();checkpoint();}else if(noFail()){if(state.phase==='ready'){state.phase='aim';updateControls();speak('Ball waiting. Move toward it.');checkpoint();}}else{M.miss(state);moveLatched=false;tapTarget=null;view=isAssisted()?'flight':'manual';updateControls();checkpoint();}}
 
 function pause(){if(!activeGame())return;pausedView=view;if(view==='rallyChoice')offeredFlight=null;checkpoint();pauseScreen();}
 function pauseScreen(fresh=true){screen('pause','Take a breather.','Your rally is right where you left it.',[{id:'continue',title:'Continue rally',action:restoreGame},{id:'needhelp',title:'Help',action:callForHelp},{id:'settings',title:'Settings',action:()=>openSettings('pause')},{id:'restart',title:'Restart',action:()=>confirm('Restart this rally?','Your current score will be cleared.',()=>{saved=null;start(state.mode,state.opponent);},pauseScreen)},{id:'home',title:'Main menu',detail:'Your rally is saved',action:home},{id:'exit',title:'Back to Hub',action:exit}],{fresh});}
 function restoreGame(){lastPhase=state.phaseId;if(state.controlMode!==settings.playStyle)state.pendingShot=null;state.controlMode=settings.playStyle;state.moveDir=state.moveDir===-1?-1:1;gameVisible();if(state.phase==='serve'){if(state.serveAiming&&state.server===0)openServeAim();else showServe();return;}if(!isAssisted()){view='manual';stopScan();updateControls();}else if(state.phase==='flight'||state.phase==='point'){view='flight';stopScan();updateControls();}else{state.pendingShot=null;view='flight';stopScan();updateControls();}speak('Rally resumed.');}
 function openSettings(back='menu',refresh=false){returnView=back;const toggle=key=>()=>{settings[key]=!settings[key];save();openSettings(returnView,true);};const cycle=(key,values)=>()=>{settings[key]=values[(values.indexOf(settings[key])+1)%values.length];save();openSettings(returnView,true);};screen('settings','Your kind of rally.','Access settings and game challenge are yours to choose.',[
-{id:'play-style',title:'Controls: '+(isAssisted()?'Automatic':isOneSwitch()?'One switch':'Two switches'),detail:isAssisted()?'Your robot moves and returns for you':isOneSwitch()?'Each new Enter press heads toward the incoming ball':'Space moves left · Enter moves right',action:cycle('playStyle',sm.getSettings().autoScan?['manual','assisted']:['manual','one','assisted'])},
-{id:'no-hold',title:'Movement input: '+(settings.noHold?'Tap — no hold':'Hold to move'),detail:settings.noHold?'Tap to reach the incoming ball, then stop automatically':'Release your switch to stop moving',action:toggle('noHold')},
+{id:'play-style',title:'Controls: '+(isAssisted()?'Automatic':isOneSwitch()?'One switch':'Two switches'),detail:tapControls()&&!isAssisted()?'Use '+keyName('select')+' to reach each return':isAssisted()?'Your robot moves and returns for you':mappedHint(isOneSwitch()?'Each new Enter press heads toward the incoming ball':'Space moves left · Enter moves right'),action:cycle('playStyle',sm.getSettings().autoScan?['manual','assisted']:['manual','one','assisted'])},
+{id:'no-hold',title:(tapControls()?'Saved movement: ':'Movement input: ')+(settings.noHold?'Tap — no hold':'Hold to move'),detail:tapControls()?'Hub tap controls active. Applies with On Release and hold shortcuts.':settings.noHold?'Tap to reach the incoming ball, then stop automatically':'Release your switch to stop moving',action:toggle('noHold')},
 {id:'rally-breaks',title:'Rally breaks: '+(settings.rallyBreaks?'On':'Off'),detail:'Wait at each incoming ball to play or pause without holding',action:toggle('rallyBreaks')},
 {id:'move-speed',title:'Movement: '+(settings.moveSpeed===1.6?'Relaxed':settings.moveSpeed===2.4?'Steady':'Brisk'),detail:'Left / right movement speed',action:cycle('moveSpeed',[1.6,2.4,3.4])},
 {id:'tts',title:'Speech: '+(vm.getSettings().ttsEnabled?'On':'Off'),action:()=>{vm.toggleTTS();openSettings(returnView,true);}},
@@ -120,15 +206,15 @@ function openSettings(back='menu',refresh=false){returnView=back;const toggle=ke
 {id:'scan-speed',title:'Scan speed: '+sm.getScanInterval()/1000+' seconds',action:()=>{sm.cycleScanSpeed();}},
 {id:'sound',title:'Sound effects: '+(settings.sound?'On':'Off'),action:toggle('sound')},
 {id:'back',title:'Back',primary:true,action:()=>returnView==='pause'?pauseScreen():home()}
-],{fresh:!refresh,hint:'The paddle hits automatically. Hold mode: two switches move left/right; each new one-switch Enter press heads toward the incoming ball. Tap mode moves to the ball and stops. Serve and Pause are offered between every rally; your serve then aims inside the legal box. Turn on Rally breaks to pause without holding. You can also hold Enter for six seconds.'});if(refresh)choice.announce(choice.context.items.find(x=>x.id===choice.getState()?.id)?.label||'Setting updated');}
+],{fresh:!refresh,hint:tapControls()?tapGuide():mappedHint('The paddle hits automatically. Hold mode: two switches move left/right; each new one-switch Enter press heads toward the incoming ball. Tap mode moves to the ball and stops. Serve and Pause are offered between every rally; your serve then aims inside the legal box. Turn on Rally breaks to pause without holding. You can also hold Enter for six seconds.')});if(refresh)choice.announce(choice.context.items.find(x=>x.id===choice.getState()?.id)?.label||'Setting updated');}
 function help(){screen('about','Keep the rally alive.','Reach the ball. Your robot takes the shot.',[
-{id:'read',title:'Hear how to play',action:()=>choice.announce('Choose Your serve to aim. In Two switches, hold Space to move the serve target and release to stop; each new hold goes the other way. Press Enter to serve. In One switch and Tap modes the target sweeps by itself; press Enter to stop it where you want, and release to serve. The target always stays in the legal diagonal service box, which glows while you aim. The robot serves without any aiming. During rallies, in Two switches, hold Space to move left and Enter to move right. Release to stop. In One switch, each new Enter press chooses the direction toward the ball coming back from the opponent. Hold to move and release to stop. The arrow shows the direction of your next hold. If you are already lined up, it says Ready. The Hub Auto Scan setting also enables this Enter-only control. Your paddle automatically uses forehand or backhand when the ball bounces into reach. Better positioning produces a stronger return. There are no shot selections or charges. Enable Tap movement if holding is difficult. Tap Enter, or Space with two switches, to move to the incoming ball and stop in position. Tap again for each return. The robot handles deep and short balls and diving reaches automatically. Serve and Pause are offered before every rally. Turn on Rally breaks in Settings to let each incoming ball wait while you choose to play or pause. You can also hold Enter six seconds to pause, or Space in One switch. Mouse and touch can drag on the court. Full speed is quicker and harder. Reach the ball before it passes you. No-fail stops the ball until you reach it. No-fail and Just rally take a Serve or Pause break every six returns.')},
+{id:'read',title:'Hear how to play',action:()=>choice.announce(tapControls()?tapGuide():mappedHint('Choose Your serve to aim. In Two switches, hold Space to move the serve target and release to stop; each new hold goes the other way. Press Enter to serve. In One switch and Tap modes the target sweeps by itself; press Enter to stop it where you want, and release to serve. The target always stays in the legal diagonal service box, which glows while you aim. The robot serves without any aiming. During rallies, in Two switches, hold Space to move left and Enter to move right. Release to stop. In One switch, each new Enter press chooses the direction toward the ball coming back from the opponent. Hold to move and release to stop. The arrow shows the direction of your next hold. If you are already lined up, it says Ready. The Hub Auto Scan setting also enables this Enter-only control. Your paddle automatically uses forehand or backhand when the ball bounces into reach. Better positioning produces a stronger return. There are no shot selections or charges. Enable Tap movement if holding is difficult. Tap Enter, or Space with two switches, to move to the incoming ball and stop in position. Tap again for each return. The robot handles deep and short balls and diving reaches automatically. Serve and Pause are offered before every rally. Turn on Rally breaks in Settings to let each incoming ball wait while you choose to play or pause. You can also hold Enter six seconds to pause, or Space in One switch. Mouse and touch can drag on the court. Full speed is quicker and harder. Reach the ball before it passes you. No-fail stops the ball until you reach it. No-fail and Just rally take a Serve or Pause break every six returns.'))},
 {id:'rules',title:'Singles rules',detail:'Only the server scores · 11 points, win by 2',action:()=>choice.announce('Only the server earns points. If the server loses the rally, service changes with no point awarded. Serve diagonally from the right when your score is even, left when odd. Both the serve and return must bounce. This game plays ground strokes, so there are no kitchen volleys. Games go to eleven, win by two. Slow motion gives you time to reach the ball. Just rally is score-free practice.')},
 {id:'credits',title:'Credits & original game',action:credits},{id:'back',title:'Back',action:home}
 ],{hint:'Singles: 11 points, win by 2. Only the server scores. Slow motion and generous paddle reach are accessibility aids.'});}
 
 function credits(){screen('credits','Where this rally began.','In collaboration with SCSU and student creator Lily Flack. Redesigned and developed by NARBE.',[
-{id:'original',title:'Play Lily’s original',detail:'The original Pickleball Rally is preserved',action:()=>confirm('Open the original game?','This opens Lily’s original Pickleball Rally. Your NARBE rally stays saved. Return through the Hub to NARBE Pickleball.',()=>{checkpoint();location.href='original/index.html';},credits)},
+{id:'original',title:'Play Lily’s original',detail:'The original Pickleball Rally is preserved',action:()=>askOriginal(credits)},
 {id:'back',title:'Back',primary:true,action:help}
 ],{hint:'A new implementation inspired by Pickleball Rally. Court, characters, controls and gameplay created for this version. Built with Three.js (MIT).'});}
 function exit(){checkpoint();speak('Back to Hub.');if(window.parent!==window)window.parent.postMessage({action:'focusBackButton'},'*');else location.href='/bennyshub/index.html';}
@@ -137,7 +223,7 @@ function result(){if(state.phase!=='over')return;const won=state.winner===0,summ
 function lostInput(){clearKeys();if(activeGame())pause();}
 choice=NarbeChoiceScanAdapter.create({holdThreshold:3000,stateHost:document.body,speak,
 onHighlight(item,scanState,ctx){for(const i of ctx.items)i.element?.classList.toggle('scan-focus',i.id===item?.id);if(item){if(!activeGame())item.element?.scrollIntoView({block:'nearest',behavior:'instant'});}else if(ctx.items.some(i=>i.element===document.activeElement))document.activeElement.blur();},onSelect:activate});
-$('pauseButton').onclick=pause;$('brand').onclick=e=>{e.preventDefault();if(activeGame())pause();else home();};
+$('pauseButton').onclick=pause;$('brand').onclick=e=>{e.preventDefault();if(view==='originalWarning')return cancelOriginal?.();if(activeGame())pause();else home();};
 $('serveButton').onclick=chooseServe;$('servePause').onclick=pause;
 const court=$('courtSurface');
 function pointMove(e){if(view==='serveAim'){const target=scene.aimAt(e.clientX,e.clientY,M.SERVE_DEPTH);if(Number.isFinite(target))state.serveAimX=M.clamp(target,...M.serveTargetBounds(state));return;}if(view!=='manual'||state.phase==='serve')return;moveLatched=false;tapTarget=null;pointerTarget=M.clamp((e.clientX/innerWidth-.5)*5.4,-2.7,2.7);}
@@ -162,16 +248,47 @@ hubGraphics.subscribe(()=>{if(view==='settings')openSettings(returnView,true);})
 let autoMode=sm.getSettings().autoScan;sm.subscribe(next=>{if(next.autoScan!==autoMode){clearKeys();autoMode=next.autoScan;}updateControls();if(view==='settings')openSettings(returnView,true);});
 document.addEventListener('narbe-input-cancelled',lostInput);window.addEventListener('blur',lostInput);document.addEventListener('visibilitychange',()=>{if(document.hidden){checkpoint();lostInput();}});addEventListener('pagehide',checkpoint);document.addEventListener('rally-render-lost',()=>{lostInput();screen('graphics','The court needs a restart.','Your rally is saved. Reload to restore the graphics.',[{id:'reload',title:'Reload game',primary:true,action:()=>location.reload()},{id:'exit',title:'Back to Hub',action:exit}]);});
 if(saved&&!validSave(saved))saved=null;
-try{scene=new RallyScene($('scene'));home();}catch(error){console.error(error);screen('graphics','The court couldn’t open.','3D graphics are unavailable in this browser.',[{id:'original',title:'Play Lily’s original game',primary:true,action:()=>location.href='original/index.html'},{id:'exit',title:'Back to Hub',action:exit}]);}
+function graphicsFailure(){
+  screen('graphics','The court couldn’t open.','3D graphics are unavailable in this browser.',[
+    {id:'original',title:'Play Lily’s original game',primary:true,action:()=>askOriginal(graphicsFailure)},
+    {id:'exit',title:'Back to Hub',action:exit}
+  ]);
+}
+try{scene=new RallyScene($('scene'));home();}catch(error){console.error(error);graphicsFailure();}
+// Keep the existing tap movement and paddle physics. The Hub owns the
+// physical key, quiet interval, cancellation and choice of activation edge.
+let rallyFrozen=false;
+window.NarbeGameTap={
+  active:()=>tapControls()&&['serveAim','flight','manual'].includes(view),
+  identity:()=>[view,state.phaseId].join(':')
+};
+window.addEventListener('narbe-tap-freeze',({detail})=>{
+  rallyFrozen=detail.frozen&&sm.getSettings().selectionActivation==='release';
+  if(view==='serveAim')state.serveAimFrozen=detail.frozen;
+});
+window.addEventListener('narbe-tap-action',({detail})=>{
+  if(detail.code!=='Enter'||!window.NarbeGameTap.active())return;
+  if(view==='serveAim')return commenceServe();
+  if(isAssisted()){if(sm.getSettings().autoScan)pause();return;}
+  const x=M.ballTargetX(state);
+  if(Number.isFinite(x)){
+    pointerTarget=null;
+    tapTarget=x;
+    moveLatched=contactIntent=true;
+  }
+});
 function frame(now){if(scene)hubGraphics.frame(now);const dt=Math.min(.05,(now-lastFrame)/1000);lastFrame=now;
-if(view==='flight'||view==='manual')offerBreak();
-const active=activeGame()&&view!=='rallyChoice';if(active){
+const waiting=rallyFrozen||rallyActions?.frozen();
+if(!waiting&&(view==='flight'||view==='manual'))offerBreak();
+const active=activeGame()&&view!=='rallyChoice';
+if(waiting&&view==='serveAim')state.serveAimCue=0;
+if(active&&!waiting){
 if(view==='serveAim'){state.serveAimCue=state.serveAimFrozen||pointerId!==null?0:automaticServeAim()||keys.Space?state.serveAimDir:-state.serveAimDir;}
 if(view==='serveAim'&&pointerId===null&&!state.serveAimFrozen&&(automaticServeAim()||keys.Space)){const bounds=M.serveTargetBounds(state),speed=(automaticServeAim()?.5:.6)*settings.moveSpeed/2.4;state.serveAimX+=state.serveAimDir*speed*dt;if(state.serveAimX>=bounds[1]){state.serveAimX=bounds[1];if(automaticServeAim())state.serveAimDir=-1;}else if(state.serveAimX<=bounds[0]){state.serveAimX=bounds[0];if(automaticServeAim())state.serveAimDir=1;}}
-if(view==='manual'&&state.phase!=='serve'){if(Number.isFinite(pointerTarget)){if(M.moveTowardBall(state,dt,settings.moveSpeed*1.6,pointerTarget))pointerTarget=null;}else if(settings.noHold&&moveLatched){if(!Number.isFinite(M.ballTargetX(state))||M.moveTowardBall(state,dt,settings.moveSpeed,tapTarget)){moveLatched=false;tapTarget=null;}}else if(!settings.noHold&&moveKey&&keys[moveKey])M.movePlayer(state,state.moveDir,dt,settings.moveSpeed);}
+if(view==='manual'&&state.phase!=='serve'){if(Number.isFinite(pointerTarget)){if(M.moveTowardBall(state,dt,settings.moveSpeed*1.6,pointerTarget))pointerTarget=null;}else if(tapMovement()&&moveLatched){if(!Number.isFinite(M.ballTargetX(state))||M.moveTowardBall(state,dt,settings.moveSpeed,tapTarget)){moveLatched=false;tapTarget=null;}}else if(!tapMovement()&&moveKey&&keys[moveKey])M.movePlayer(state,state.moveDir,dt,settings.moveSpeed);}
 if(pauseGestureKey!==null&&(keys.Enter||isOneSwitch()&&keys.Space||pointerId!==null)&&activeGame()){const p=M.clamp((now-enterAt-500)/(M.PAUSE_HOLD_MS-500),0,1);$('holdRing').style.setProperty('--hold',p);$('holdRing').classList.toggle('active',p>0);}
 // Movement remains live through the bounce; return resolution happens only at contact.
-state.scoreFree=noFail();if(contactIntent&&(settings.noHold||isOneSwitch()))M.requestQuickContact(state);
+state.scoreFree=noFail();if(contactIntent&&(tapMovement()||isOneSwitch()))M.requestQuickContact(state);
 if(view==='flight'||view==='manual')M.update(state,dt*(settings.pace||.55),settings.pace<1,dt);
 if(['ready','aim'].includes(state.phase)&&(view==='manual'||view==='flight'))showReady();
 if(lastPhase!==state.phaseId){lastPhase=state.phaseId;if(state.phase==='ready'&&(view==='flight'||view==='manual'))showReady();else if(state.phase==='serve')showServe();else if(state.phase==='over')result();}

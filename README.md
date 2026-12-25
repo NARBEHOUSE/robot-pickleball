@@ -1,8 +1,16 @@
 # NARBE Robot Pickleball
 
-In collaboration with SCSU and student creator Lily Flack. Redesigned and developed by NARBE. Lily's original remains unchanged at original/index.html and is linked from How to play & credits.
+In collaboration with SCSU and student creator Lily Flack. Redesigned and developed by NARBE. Lily's original game shares the Hub’s switch settings at original/index.html and is linked from How to play & credits.
 
 Open **NARBE Robot Pickleball** in Benny's Hub on the web or in Benny's PC Hub → Games. Refresh the web Hub, or restart the PC Hub, to load the updated listing and screenshot. Close and reopen an existing game frame for updated source. The pickleballrally identity and favorites are preserved. Three.js and all assets are local.
+
+## Hub switch controls
+
+Use **Scan** (Space by default) to move the highlight and **Select** (Enter) to choose. With **Auto Scan**, the highlight moves for you. In [Hub Settings](https://narbehouse.github.io/bennyshub/), you can change the buttons and choose whether a tap acts on press or on release. With **On Press** or hold shortcuts off, each tap acts once. To turn off Auto Scan in a game, select the same setting again to confirm.
+
+Hub tap controls let you serve and move without holding. Choose the moment to serve with Select. Tap for each incoming return and the robot moves into position. **Pause** is available between rallies. In Lily’s original Pickleball Rally, tap players can scan from the three court zones to the existing Pause button.
+
+The Space, Enter and hold instructions below describe the default buttons with **On Release** and hold shortcuts enabled. Use your assigned Scan and Select buttons in their place.
 
 ## Simple play
 

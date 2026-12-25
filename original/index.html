@@ -1,6 +1,10 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+  <script src="/bennyshub/shared/switch-input.js?v=20261225"></script>
+  <script src="/bennyshub/shared/switch-runtime.js?v=20261225"></script>
+  <script src="/bennyshub/shared/aim-pause.js?v=20261225"></script>
+  <script src="/bennyshub/shared/shot.js?v=20261225"></script>
   <script src="/bennyshub/shared/usage-analytics.js" defer></script>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -464,6 +468,7 @@
     transition: background .15s, transform .15s;
   }
   #pauseBtn:hover { background: rgba(255,255,255,.34); transform: scale(1.08); }
+  #pauseBtn.scanPause { background: #ff0; color: #000; outline: 5px solid #111; }
   #pauseBtn.visible { display: flex; }
 
   .pulse { animation: pulse .9s ease-in-out infinite alternate; }
@@ -488,7 +493,7 @@
   <!-- Top bar: title / controls / score / timer -->
   <div id="topBar">
     <h1>🏓 Pickleball Rally</h1>
-    <div id="controls"><strong>SPACE</strong>: Scan &nbsp;|&nbsp; <strong>ENTER</strong>: Select</div>
+    <div id="controls">Scan and select</div>
     <div id="scoreboard">
       <div class="scoreBox">Player 1: <span id="bennyScore">0</span></div>
       <div class="scoreBox">CPU: <span id="computerScore">0</span></div>
@@ -586,7 +591,7 @@
         <div class="menuItem"         data-midx="5">🏠 Exit Game</div>
       </div>
       <p class="hintText">First to 5 points wins a game &bull; Best of 3 wins the match</p>
-      <p class="hintText pulse" style="margin-top:8px;"><strong>SPACE</strong> to scan &bull; <strong>ENTER</strong> to select</p>
+      <p class="hintText pulse" style="margin-top:8px;">Scan and select</p>
     </div>
   </div>
 
@@ -599,7 +604,7 @@
         <div class="menuItem"         data-pidx="1">🏠 Main Menu</div>
         <div class="menuItem"         data-pidx="2">🆘 Help</div>
       </div>
-      <p class="hintText pulse" style="margin-top:10px;"><strong>SPACE</strong> to scan &bull; <strong>ENTER</strong> to select</p>
+      <p class="hintText pulse" style="margin-top:10px;">Scan and select</p>
     </div>
   </div>
 
@@ -622,16 +627,16 @@
 
 <!-- Shared accessibility scripts -->
 <script src="/bennyshub/shared/safe-audio.js"    onerror="console.warn('safe-audio.js not loaded')"></script>
-<script src="/bennyshub/shared/platform.js"></script>
-<script src="/bennyshub/shared/scan-status-badge.js"></script>
-<script src="/bennyshub/shared/choice-scan.js"></script>
-<script src="/bennyshub/shared/choice-scan-adapter.js"></script>
+<script src="/bennyshub/shared/platform.js?v=20261225"></script>
+<script src="/bennyshub/shared/scan-status-badge.js?v=20261225"></script>
+<script src="/bennyshub/shared/choice-scan.js?v=20261225"></script>
+<script src="/bennyshub/shared/choice-scan-adapter.js?v=20261225"></script>
 <link rel="stylesheet" href="/bennyshub/shared/scan-status-badge.css">
-<script src="/bennyshub/shared/voice-manager.js" onerror="console.warn('voice-manager.js not loaded')"></script>
+<script src="/bennyshub/shared/voice-manager.js?v=20261225" onerror="console.warn('voice-manager.js not loaded')"></script>
 <script src="/bennyshub/shared/communication-channel.js"></script>
 <script src="/bennyshub/shared/communication-speech.js"></script>
 <script src="/bennyshub/shared/ios-audio-fix.js" onerror="console.warn('ios-audio-fix.js not loaded')"></script>
-<script src="/bennyshub/shared/scan-manager.js"  onerror="console.warn('scan-manager.js not loaded')"></script>
+<script src="/bennyshub/shared/scan-manager.js?v=20261225"  onerror="console.warn('scan-manager.js not loaded')"></script>
 
 <script>
 'use strict';
@@ -652,6 +657,14 @@ let soundEnabled = localStorage.getItem('pb-sound') !== 'false';
 // ─── Game constants ───────────────────────────────────────────────────────────
 const POINTS_TO_WIN_GAME  = 5;
 const GAMES_TO_WIN_MATCH  = 2;
+const taps = () => window.NarbeSwitchInput.tapEnabled();
+function showControls() {
+  const {scan,select,auto,tap} = window.NarbeSwitchInput.hints();
+  const hint = (auto ? 'Auto Scan' : scan + ' to scan') + ' • ' + select + ' to select';
+  $('controls').textContent = hint + (tap ? ' • Scan to Pause' : ' • Hold ' + select + ' to pause');
+  document.querySelectorAll('#startOverlay .hintText.pulse, #pauseOverlay .hintText.pulse')
+    .forEach(node => { node.textContent = hint; });
+}
 const ZONE_NAMES  = ['Left', 'Center', 'Right'];
 const ZONE_FREQS  = [220, 440, 880];   // distinct pitches: low / mid / high
 
@@ -736,9 +749,12 @@ function syncStationary(){
   let elements=casual?zones:[...document.querySelectorAll(selector)];
   if(casual){Object.assign(choiceHost.style,{position:'absolute',top:'8px',right:'8px',zIndex:'20'});$('court').append(choiceHost);}else{Object.assign(choiceHost.style,{position:'static',top:'',right:''});elements[0].parentElement.before(choiceHost);}
   if(!choice)choice=NarbeChoiceScanAdapter.create({holdThreshold:HOLD_THRESHOLD,stateHost:document.body,speak:text=>vm()?.speak(text),
-    onHighlight(item,state,context){const i=item?item.position:-1;if(currentMenu==='start'){menuIndex=i;updateMainMenuFocus();}else if(currentMenu==='settings'){settingsIndex=i;updateSettingsMenuFocus();}else if(currentMenu==='pause'){pauseMenuIndex=i;updatePauseMenuFocus();}else if(currentMenu==='game'){const changed=selectedIndex!==i;selectedIndex=i;updateGlow();if(i>=0&&changed)zoneTone(i);zones.forEach((el,n)=>{const t=el.querySelector('.choice-zone-label');if(t)t.style.display=state.braked&&n===i?'block':'none';});}if(!item&&context.items.some(it=>it.element===document.activeElement))document.activeElement.blur();},onSelect:()=>onEnter(true)});
+    onHighlight(item,state,context){const i=item?item.position:-1;if(currentMenu==='start'){menuIndex=i;updateMainMenuFocus();}else if(currentMenu==='settings'){settingsIndex=i;updateSettingsMenuFocus();}else if(currentMenu==='pause'){pauseMenuIndex=i;updatePauseMenuFocus();}else if(currentMenu==='game'){const changed=selectedIndex!==i;selectedIndex=i;updateGlow();if(i>=0&&i<zones.length&&changed)zoneTone(i);zones.forEach((el,n)=>{const t=el.querySelector('.choice-zone-label');if(t)t.style.display=state.braked&&n===i?'block':'none';});}if(!item&&context.items.some(it=>it.element===document.activeElement))document.activeElement.blur();},onSelect:()=>onEnter(true)});
   const labels=casual?ZONE_NAMES:currentMenu==='settings'?null:currentMenu==='start'?['Casual','Slow','Medium','Fast','Settings','Exit Game']:['Continue','Main Menu','Help'];
   const mapped=elements.map((el,i)=>{let labelElement=el;if(casual){labelElement=el.querySelector('.choice-zone-label');if(!labelElement){labelElement=document.createElement('span');labelElement.className='choice-zone-label';labelElement.textContent=ZONE_NAMES[i];Object.assign(labelElement.style,{display:'none',position:'absolute',top:'8px',left:'8px',background:'#062d20',color:'#fff',padding:'4px'});el.append(labelElement);}}else labelElement=el.querySelector('span')||el;return{id:String(i),label:()=>labels?labels[i]:buildSettingsLabel(i),element:el,labelElement,position:i};});
+  if(casual && taps()) {
+    mapped.push({id:'pause',label:'Pause',element:$('pauseBtn'),position:zones.length});
+  }
   choice.sync({key:casual?'casual':currentMenu,items:mapped,statusHost:choiceHost},{fresh:casual&&!choice.active});
   if(casual&&zoneRestore!==null){choice.align(zoneRestore);zoneRestore=null;}
   choice.setInputHeld(!!keyIsDown.Space||!!keyIsDown.Enter);return true;
@@ -808,6 +824,13 @@ document.addEventListener('keyup', e => {
 });
 
 // ─── Space / Enter dispatch ────────────────────────────────────────────────────
+// Only the timed rally needs its own live input. The adapter owns Casual and menus.
+window.NarbeSwitchInput.registerLiveAction(
+  () => currentMenu === 'game' && !busy && !matchOver && !difficulties[difficultyIndex].noTimer
+    ? 'rally:' + selectedIndex : null,
+  code => code === 'Space' ? onSpace() : onEnter()
+);
+
 function onSpace() {
   if(choice?.active){choice.step(1);return;}
   if (currentMenu === 'pause') {
@@ -972,7 +995,7 @@ function activateSettingsItem(idx) {
       break;
     case 2: // Auto scan toggle
       if (s) {
-        s.toggleAutoScan();
+        if (s.toggleAutoScan()) return;
         updateSettingsDisplay();
         (choice?.active?text=>choice.announce(text):speak)(buildSettingsLabel(2));
         restartAutoScan();
@@ -1019,7 +1042,9 @@ function restartAutoScan() {
   if(syncStationary())return;
   const s = sm();
   if (!s || !s.getSettings().autoScan) return;
-  autoScanTimer = setInterval(onSpace, s.getScanInterval());
+  autoScanTimer = setInterval(() => {
+    if (!taps() || window.NarbeSwitchInput.isNeutral()) onSpace();
+  }, s.getScanInterval());
 }
 
 function stopAutoScan() {
@@ -1121,6 +1146,7 @@ function updateScoreDisplay() {
 }
 
 function updateGlow() {
+  $('pauseBtn').classList.toggle('scanPause', selectedIndex === zones.length);
   zones.forEach((z, i) => z.classList.toggle('activeZone', i === selectedIndex));
 }
 
@@ -1203,7 +1229,9 @@ function placeBallAtBennySide(index) {
 // ─── Timer ────────────────────────────────────────────────────────────────────
 function currentTimerLimit() {
   const d = difficulties[difficultyIndex];
-  return Math.max(d.minTime, d.baseTime - rallyHits * 0.1);
+  // Leave one full cycle for the three zones and Pause in single-switch tap play.
+  const cycle = taps() && sm()?.getSettings().autoScan ? 4 * sm().getScanInterval() / 1000 : 0;
+  return Math.max(cycle, d.minTime, d.baseTime - rallyHits * 0.1);
 }
 
 function randomRallyGoal() {
@@ -1252,9 +1280,10 @@ function startTimer() {
 
 // ─── Zone scanning (in-game) ──────────────────────────────────────────────────
 function scanZone() {
-  selectedIndex = (selectedIndex + 1) % 3;
+  selectedIndex = (selectedIndex + 1) % (zones.length + Number(taps()));
   updateGlow();
-  zoneTone(selectedIndex);
+  if (selectedIndex === zones.length) speak('Pause');
+  else zoneTone(selectedIndex);
 }
 
 // ─── Clap animation ───────────────────────────────────────────────────────────
@@ -1424,6 +1453,7 @@ function computerReturn() {
 
 function chooseMoveAndHit() {
   if (busy || matchOver || selectedIndex<0) return;
+  if (selectedIndex === zones.length) { openPause(); return; }
   stopAutoScan();
   busy = true;
   clearGameTimer();
@@ -1476,6 +1506,12 @@ function speakPauseItem() {
 function openPause() {
   if(choice?.active&&choice.context.key==='casual')zoneRestore=choice.getState().id;
   if (paused || currentMenu !== 'game') return;
+  if (selectedIndex === zones.length) {
+    // Resume on a playable zone, never on the Pause button.
+    selectedIndex = 1;
+    if (zoneRestore === 'pause') zoneRestore = '1';
+    updateGlow();
+  }
   paused = true;
   clearGameTimer();
   stopAutoScan();
@@ -1589,7 +1625,10 @@ window.addEventListener('load', () => {
 
 // A mode change cancels a pending stationary reverse gesture, without changing native rally keys.
 let choiceAutoMode = sm()?.getSettings().autoScan;
+showControls();
 sm()?.subscribe(next => {
+  showControls();
+  if (currentMenu === 'settings') updateSettingsDisplay();
   if (next.autoScan !== choiceAutoMode && choice?.active && keyIsDown.Space && !spaceBraking) {
     clearTimeout(spaceHoldTimer); clearInterval(spaceHoldRepeat);
     spaceHoldTimer = spaceHoldRepeat = null; spaceDidHold = true;
